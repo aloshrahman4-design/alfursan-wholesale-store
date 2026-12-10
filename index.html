@@ -401,6 +401,8 @@ const WHATSAPP_POOL = ["9647707878933", "9647867635026"];
 const WHATSAPP_NUMBER = WHATSAPP_POOL[Math.floor(Math.random()*WHATSAPP_POOL.length)];
 const FIREBASE_PROJECT = "alfursan-market";
 const COLLECTION = "wholesale_products";
+/* منتجات القنوات تنشرها نسخة GitHub (scripts/sync_channel.py) بفرع catalog */
+const CATALOG_BASE = "https://raw.githubusercontent.com/aloshrahman4-design/alfursan-wholesale-store/catalog/";
 
 /* ─────────── قراءة المنتجات من Firestore مباشرة (REST) ─────────── */
 const API = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/${COLLECTION}`;
@@ -442,7 +444,39 @@ async function fetchPageWithRetry(url, attempts = 3){
   return null;
 }
 
+/* المنتجات تجي من مكانين:
+   1) القنوات (catalog/config.json) — نسخة GitHub تقرأ القنوات العامة كل دقيقة
+      وتنشرها بفرع catalog بهذا المستودع.
+   2) المنتجات القديمة بقاعدة Firestore.
+   إذا وحدة منهن فشلت، الثانية تنعرض عادي. */
+
 async function fetchAllProducts(){
+  const [ch, fs] = await Promise.allSettled([fetchChannelProducts(), fetchFirestoreProducts()]);
+  if(ch.status === "rejected" && fs.status === "rejected") throw fs.reason;
+  if(ch.status === "rejected") console.warn("منتجات القنوات ما وصلت:", ch.reason);
+  return [...(ch.value || []), ...(fs.value || [])].sort((a,b)=> (b.createdAt||0) - (a.createdAt||0));
+}
+
+async function fetchChannelProducts(){
+  const res = await fetch(CATALOG_BASE + "products.json?v=" + Math.floor(Date.now()/60000), { cache: "no-store" });
+  if(!res.ok) throw new Error("HTTP " + res.status);
+  const list = await res.json();
+  return list.map(p => ({
+    id: String(p.id),
+    name: p.name || "موديل جديد",
+    description: p.description || "",
+    price: 0,
+    wholesalePrice: 0,
+    category: p.category || "منوعات",
+    sizes: [], colors: [],
+    images: (p.images || []).map(src => CATALOG_BASE + src),
+    video: "",
+    page: "",
+    createdAt: new Date(p.createdAt).getTime() || 0,
+  }));
+}
+
+async function fetchFirestoreProducts(){
   // ملاحظة: ما فيه ترتيب حسب createdAt بطلب Firestore REST نفسه (يحتاج composite
   // index)، فترتيب الصفحات اللي ترجع من السيرفر عشوائي نسبياً — لازم نجيب كل
   // الصفحات (مو وقف عند حد تعسفي) وبعدها نرتب بالجافاسكربت، وإلا منتجات جديدة

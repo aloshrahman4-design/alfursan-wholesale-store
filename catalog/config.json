@@ -1,0 +1,7 @@
+{
+  "keep_days": 45,
+  "channels": [
+    {"channel": "aliyaqut", "since": "2026-11-26T00:00:00+00:00", "mode": "photos", "category": "أحذية"},
+    {"channel": "akaraqi10", "since": "2026-12-06T06:39:00+00:00", "mode": "albums", "category": "منوعات"}
+  ]
+}

@@ -1,0 +1,78 @@
+name: Channels → wholesale store
+
+# Reads the public Telegram channels in catalog/config.json and publishes new
+# models to the `catalog` branch, which the site loads. Free, and needs no bot,
+# token or paid service.
+#
+# One run stays alive for ~5.5 hours checking the channels every minute, then
+# starts the next run itself (GitHub's own schedule can skip hours). The
+# schedule below only restarts the chain if it ever breaks; while a run is
+# already watching, it exits at once.
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      takeover:
+        description: "Replace the running watcher (used by the chain itself)"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths: ["catalog/config.json", "scripts/sync_channel.py", ".github/workflows/channel-sync.yml"]
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WF: channel-sync.yml
+    steps:
+      - name: Only one watcher at a time
+        id: gate
+        run: |
+          others=$(gh api "repos/${{ github.repository }}/actions/workflows/$WF/runs?status=in_progress&per_page=20" \
+                    --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }}) | .id] | join(\" \")")
+          if [ "${{ github.event_name }}" = "push" ] || [ -n "${{ github.event.inputs.takeover }}" ]; then
+            for id in $others; do gh api -X POST "repos/${{ github.repository }}/actions/runs/$id/cancel" || true; done
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          elif [ -n "$others" ]; then
+            echo "A watcher is already running ($others) — nothing to do."
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.gate.outputs.run == 'yes'
+        uses: actions/checkout@v4
+
+      - if: steps.gate.outputs.run == 'yes'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - if: steps.gate.outputs.run == 'yes'
+        name: Get the current catalog
+        run: |
+          pip install -q pillow
+          mkdir data && cd data
+          git init -q
+          git config user.name  "store-sync-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          if git fetch -q --depth 1 origin catalog; then git checkout -q -B catalog FETCH_HEAD; else echo "First run: new catalog"; fi
+
+      - if: steps.gate.outputs.run == 'yes'
+        name: Watch the channels (checks every minute)
+        run: python -u scripts/sync_channel.py --watch 330
+
+      - if: steps.gate.outputs.run == 'yes' && !cancelled()
+        name: Start the next watcher
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/$WF/dispatches" \
+            -f ref=main -f "inputs[takeover]=1"
