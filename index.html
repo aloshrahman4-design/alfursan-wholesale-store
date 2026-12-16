@@ -422,14 +422,25 @@ async function init(){
   if(brandFooter) brandFooter.textContent = STORE_NAME;
   const brandBadge = document.getElementById("brandBadge");
   if(brandBadge && CURRENT_PAGE) brandBadge.textContent = STORE_NAME.trim().charAt(0);
+  // موديلات القنوات توصل بأقل من ثانية فتنعرض فوراً، والقديمة (Firestore،
+  // تاخذ كم ثانية لأنها صفحات ورا بعض) تنضاف بهدوء أول ما توصل.
+  const sortNew = a => a.sort((x,y)=> (y.createdAt||0) - (x.createdAt||0));
+  const fsPromise = fetchFirestoreProducts();
+  let shownEarly = false;
   try{
-    PRODUCTS = await fetchAllProducts();
+    const ch = await fetchChannelProducts();
+    if(ch.length){ PRODUCTS = sortNew(ch); buildChips(); render(); shownEarly = true; }
+  }catch(err){ console.warn("منتجات القنوات ما وصلت:", err); }
+  try{
+    const fs = await fsPromise;
+    const ids = new Set(PRODUCTS.map(p => p.id));
+    PRODUCTS = sortNew([...PRODUCTS, ...fs.filter(p => !ids.has(p.id))]);
     if(!PRODUCTS.length){ showEmpty(); return; }
     buildChips();
-    render();
+    if(shownEarly) refreshList(); else render();
   }catch(err){
     console.error(err);
-    showError();
+    if(!shownEarly) showError();
   }
 }
 
@@ -444,18 +455,11 @@ async function fetchPageWithRetry(url, attempts = 3){
   return null;
 }
 
-/* المنتجات تجي من مكانين:
+/* المنتجات تجي من مكانين (init تعرض الأول فوراً وتضيف الثاني لما يوصل):
    1) القنوات (catalog/config.json) — نسخة GitHub تقرأ القنوات العامة كل دقيقة
       وتنشرها بفرع catalog بهذا المستودع.
    2) المنتجات القديمة بقاعدة Firestore.
    إذا وحدة منهن فشلت، الثانية تنعرض عادي. */
-
-async function fetchAllProducts(){
-  const [ch, fs] = await Promise.allSettled([fetchChannelProducts(), fetchFirestoreProducts()]);
-  if(ch.status === "rejected" && fs.status === "rejected") throw fs.reason;
-  if(ch.status === "rejected") console.warn("منتجات القنوات ما وصلت:", ch.reason);
-  return [...(ch.value || []), ...(fs.value || [])].sort((a,b)=> (b.createdAt||0) - (a.createdAt||0));
-}
 
 async function fetchChannelProducts(){
   const res = await fetch(CATALOG_BASE + "products.json?v=" + Math.floor(Date.now()/60000), { cache: "no-store" });
@@ -582,8 +586,57 @@ function render(){
     return;
   }
 
+  // نعرض أول دفعة بس، والباقي ينضاف وحده لما الزبون ينزل لتحت —
+  // آلاف البطاقات مرة وحدة تبطّئ الموقع هواية على الموبايل.
+  SHOWN = list;
+  grid.innerHTML = "";
+  appendCards();
+}
+
+/* تحديث القائمة بدون ما يرجع الزبون لفوق: البطاقات المعروضة تبقى،
+   والجديد ينضاف بالدفعات الجاية. إذا لسه ما نزل، نعيد العرض بالترتيب الصحيح. */
+function refreshList(){
+  const grid = document.getElementById("grid");
+  const shown = grid.querySelectorAll("article.card").length;
+  const q = document.getElementById("searchBox").value.trim();
+  if(shown <= PAGE_SIZE && window.scrollY < 400) return render();
+  const have = new Set(SHOWN.slice(0, shown).map(p => p.id));
+  const rest = PRODUCTS.filter(p =>
+    (activeCat==="الكل" || p.category===activeCat) &&
+    (!q || (p.name+" "+p.description+" "+p.category).includes(q)) && !have.has(p.id));
+  SHOWN = [...SHOWN.slice(0, shown), ...rest];
+  const old = document.getElementById("moreSentinel");
+  if(old){ moreObserver && moreObserver.unobserve(old); old.remove(); }
+  if(shown < SHOWN.length){
+    grid.insertAdjacentHTML("beforeend",
+      `<button id="moreSentinel" class="btn btn-cart" style="grid-column:1/-1;justify-self:center;margin:8px auto" onclick="appendCards()">عرض موديلات أكثر</button>`);
+    moreObserver && moreObserver.observe(document.getElementById("moreSentinel"));
+  }
+}
+
+const PAGE_SIZE = 40;
+let SHOWN = [];
+const moreObserver = ("IntersectionObserver" in window)
+  ? new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)) appendCards(); }, { rootMargin: "1200px" })
+  : null;
+
+function appendCards(){
+  const grid = document.getElementById("grid");
+  const old = document.getElementById("moreSentinel");
+  if(old){ moreObserver && moreObserver.unobserve(old); old.remove(); }
+  const done = grid.querySelectorAll("article.card").length;
+  const next = SHOWN.slice(done, done + PAGE_SIZE);
+  grid.insertAdjacentHTML("beforeend", next.map(cardHTML).join(""));
+  if(done + next.length < SHOWN.length){
+    grid.insertAdjacentHTML("beforeend",
+      `<button id="moreSentinel" class="btn btn-cart" style="grid-column:1/-1;justify-self:center;margin:8px auto" onclick="appendCards()">عرض موديلات أكثر</button>`);
+    moreObserver && moreObserver.observe(document.getElementById("moreSentinel"));
+  }
+}
+
+function cardHTML(p){
   const NOW = Date.now(), NEW_MS = 48*3600*1000;
-  grid.innerHTML = list.map(p => {
+
     const imgs = p.images.length ? p.images : [];
     const isNew = p.createdAt && (NOW - p.createdAt) < NEW_MS;
 
@@ -626,7 +679,6 @@ function render(){
         </div>
       </div>
     </article>`;
-  }).join("");
 }
 
 function showEmpty(){
