@@ -181,6 +181,23 @@ header::after{ /* حافة أقواس - توقيع التصميم */
 }
 @media(hover:none){ .g-nav{opacity:1} }
 
+/* ===== تكبير الصورة ===== */
+.card .g-img{cursor:zoom-in}
+.code{font-size:.74rem;color:var(--muted);font-weight:700;direction:rtl}
+.code bdi{color:var(--ink);letter-spacing:.3px}
+.zoom-modal{position:fixed;inset:0;background:rgba(0,0,0,.93);z-index:70;display:none;flex-direction:column}
+.zoom-modal.open{display:flex}
+.zoom-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;color:#fff;font-size:.9rem;font-weight:700}
+.zoom-top button,.zoom-nav button{background:rgba(255,255,255,.16);color:#fff;border:none;width:44px;height:44px;border-radius:50%;font-size:1.6rem;line-height:1;cursor:pointer}
+.zoom-box{flex:1;min-height:0;overflow:auto;display:flex}
+.zoom-box img{margin:auto;width:100%;height:100%;object-fit:contain;cursor:zoom-in;flex-shrink:0}
+.zoom-box.big img{width:220%;height:auto;cursor:zoom-out}
+.zoom-nav{display:flex;align-items:center;gap:10px;padding:12px 16px 18px}
+.zoom-nav .btn{width:auto;border-radius:12px;height:44px}
+.zoom-nav .btn-wa{flex:1;background:#25D366;color:#fff}
+.zoom-nav .btn-cart{background:var(--plum)}
+.zoom-nav .btn{font-size:.95rem}
+
 /* ===== نافذة الفيديو ===== */
 .video-modal{
   position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:80;
@@ -373,6 +390,21 @@ src="https://www.facebook.com/tr?id=4343868569208794&ev=PageView&noscript=1"
   </div>
 </aside>
 
+<!-- تكبير الصورة -->
+<div class="zoom-modal" id="zoomModal" role="dialog" aria-label="تكبير الصورة">
+  <div class="zoom-top">
+    <span id="zoomCode"></span>
+    <button onclick="closeZoom()" aria-label="إغلاق">×</button>
+  </div>
+  <div class="zoom-box" id="zoomBox"><img id="zoomImg" alt="" onclick="toggleBig()"></div>
+  <div class="zoom-nav">
+    <button id="zoomPrev" onclick="zoomNav(-1)" aria-label="السابق">‹</button>
+    <button class="btn btn-cart" onclick="addToCart(ZOOM.id, ZOOM.idx)">أضف للسلة</button>
+    <button class="btn btn-wa" onclick="orderSingle(ZOOM.id, ZOOM.idx)">اطلب واتساب</button>
+    <button id="zoomNext" onclick="zoomNav(1)" aria-label="التالي">›</button>
+  </div>
+</div>
+
 <!-- نافذة الفيديو -->
 <div class="video-modal" id="videoModal" onclick="closeVideo(event)">
   <button class="vclose" onclick="closeVideo()" aria-label="إغلاق">×</button>
@@ -399,6 +431,8 @@ const STORE_NAME = CURRENT_PAGE ? CURRENT_PAGE.name : "مجمع الفرسان �
 /* رقمين واتساب بالتناوب — يختار عشوائياً وحد لكل زيارة */
 const WHATSAPP_POOL = ["9647707878933", "9647867635026"];
 const WHATSAPP_NUMBER = WHATSAPP_POOL[Math.floor(Math.random()*WHATSAPP_POOL.length)];
+/* كود الإعلان: ?ad=A1 بنهاية الرابط يضيف "كود الإعلان: A1" لرسالة واتساب */
+const AD_CODE = (new URLSearchParams(location.search).get("ad") || "").replace(/[^\w-]/g, "").slice(0, 20);
 const FIREBASE_PROJECT = "alfursan-market";
 const COLLECTION = "wholesale_products";
 /* منتجات القنوات تنشرها نسخة GitHub (scripts/sync_channel.py) بفرع catalog */
@@ -429,7 +463,7 @@ async function init(){
   let shownEarly = false;
   try{
     const ch = await fetchChannelProducts();
-    if(ch.length){ PRODUCTS = sortNew(ch); buildChips(); render(); shownEarly = true; }
+    if(ch.length){ PRODUCTS = sortNew(ch); buildChips(); render(); updateCartUI(); shownEarly = true; }
   }catch(err){ console.warn("منتجات القنوات ما وصلت:", err); }
   try{
     const fs = await fsPromise;
@@ -438,6 +472,7 @@ async function init(){
     if(!PRODUCTS.length){ showEmpty(); return; }
     buildChips();
     if(shownEarly) refreshList(); else render();
+    updateCartUI();
   }catch(err){
     console.error(err);
     if(!shownEarly) showError();
@@ -557,6 +592,31 @@ function parseDoc(doc){
   };
 }
 
+/* ─────────── كود الموديل ───────────
+   أغلب المنتجات اسمها "موديل جديد"، فالكود هو اللي يميزها. وكل صورة داخل المنتج
+   ممكن تكون موديل ثاني بسعر ثاني، فرقم الصورة جزء من الكود: AK998000-3 */
+function modelCode(p, idx){
+  const m = p.id.match(/^tg_([a-z0-9_]+)_(\d+)$/i);
+  const base = m ? m[1].slice(0,2).toUpperCase() + m[2] : p.id.slice(0,6).toUpperCase();
+  return p.images.length > 1 ? base + "-" + ((idx||0) + 1) : base;
+}
+const realName = p => /^(موديل|منتج) جديد$/.test(p.name) ? "" : p.name;
+const label = (p, idx) => (realName(p) ? realName(p) + " - " : "") + "كود " + modelCode(p, idx);
+
+/* عنصر السلة: "id" للصورة الأولى و "id#2" للصورة الثالثة (السلات القديمة تبقى شغالة) */
+const cartKey = (id, idx) => idx ? id + "#" + idx : id;
+function cartItem(key){
+  const [id, n] = key.split("#");
+  const p = PRODUCTS.find(x => x.id === id);
+  if(!p) return null;
+  const idx = Number(n) || 0;
+  return { p, idx, img: p.images[idx] || p.images[0] || "" };
+}
+function matches(p, q){
+  return !q || (p.name+" "+p.description+" "+p.category).includes(q) ||
+    modelCode(p,0).replace(/-1$/,"").includes(q.toUpperCase().replace(/-\d+$/,""));
+}
+
 /* ─────────── العرض ─────────── */
 const fmt = n => n > 0 ? n.toLocaleString("en-US") + " د.ع" : "";
 
@@ -574,8 +634,7 @@ document.getElementById("searchBox").addEventListener("input", render);
 function render(){
   const q = document.getElementById("searchBox").value.trim();
   const list = PRODUCTS.filter(p =>
-    (activeCat==="الكل" || p.category===activeCat) &&
-    (!q || (p.name+" "+p.description+" "+p.category).includes(q))
+    (activeCat==="الكل" || p.category===activeCat) && matches(p, q)
   );
   document.getElementById("loading").style.display = "none";
   const grid = document.getElementById("grid");
@@ -603,7 +662,7 @@ function refreshList(){
   const have = new Set(SHOWN.slice(0, shown).map(p => p.id));
   const rest = PRODUCTS.filter(p =>
     (activeCat==="الكل" || p.category===activeCat) &&
-    (!q || (p.name+" "+p.description+" "+p.category).includes(q)) && !have.has(p.id));
+    matches(p, q) && !have.has(p.id));
   SHOWN = [...SHOWN.slice(0, shown), ...rest];
   const old = document.getElementById("moreSentinel");
   if(old){ moreObserver && moreObserver.unobserve(old); old.remove(); }
@@ -645,7 +704,7 @@ function cardHTML(p){
     if(imgs.length){
       media = `
         <div class="gallery" data-idx="0">
-          ${imgs.map((src,i)=>`<img class="g-img ${i===0?'active':''}" src="${esc(src)}" alt="${esc(p.name)}" loading="lazy" onerror="this.outerHTML='<div class=ph>ش</div>'">`).join("")}
+          ${imgs.map((src,i)=>`<img class="g-img ${i===0?'active':''}" src="${esc(src)}" alt="${esc(label(p,i))}" loading="lazy" onclick="openZoom('${p.id}',${i})" onerror="this.outerHTML='<div class=ph>ش</div>'">`).join("")}
           ${imgs.length>1 ? `
             <button class="g-nav prev" onclick="galleryNav(this,-1,event)" aria-label="السابق">‹</button>
             <button class="g-nav next" onclick="galleryNav(this,1,event)" aria-label="التالي">›</button>
@@ -657,7 +716,7 @@ function cardHTML(p){
       media = `<div class="ph">ش</div>`;
     }
     return `
-    <article class="card">
+    <article class="card" data-id="${esc(p.id)}">
       <div class="media">
         ${media}
         ${isNew ? `<span class="badge-new">جديد ✦</span>` : ""}
@@ -667,13 +726,14 @@ function cardHTML(p){
         <span class="cat">${esc(p.category)}</span>
         
         ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ""}
-        <p class="hint-price">💰 السعر والمقاسات موضحة داخل الصورة</p>
+        <span class="code">كود: <bdi>${esc(modelCode(p,0))}</bdi></span>
+        <p class="hint-price">🔍 اضغط الصورة حتى تشوف السعر والمقاسات</p>
         <div class="actions">
-          <button class="btn btn-cart" onclick="addToCart('${p.id}')">
+          <button class="btn btn-cart" onclick="addToCart('${p.id}', shownIdx(this))">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6h15l-1.5 9h-12z"/><circle cx="9" cy="20" r="1.6"/><circle cx="18" cy="20" r="1.6"/><path d="M6 6L5 3H2"/></svg>
             أضف للسلة
           </button>
-          <button class="btn btn-wa" title="اطلب هذا المنتج مباشرة" onclick="orderSingle('${p.id}')">
+          <button class="btn btn-wa" title="اطلب هذا المنتج مباشرة" onclick="orderSingle('${p.id}', shownIdx(this))">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.2 1.1-1.7 1.2-.4.1-1 .1-1.6-.1-.4-.1-.9-.3-1.5-.6-2.6-1.1-4.3-3.8-4.4-4-.1-.2-1.1-1.4-1.1-2.7 0-1.3.7-1.9.9-2.2.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.4.2.5.7 1.8.8 1.9.1.1.1.3 0 .4-.1.2-.1.3-.3.5l-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1 1.2 1 2.1 1.3 2.4 1.5.3.1.5.1.6-.1.2-.2.7-.8.9-1.1.2-.3.4-.2.6-.1.3.1 1.6.7 1.8.9.3.1.4.2.5.3 0 .2 0 .7-.2 1.3z"/></svg>
           </button>
         </div>
@@ -705,7 +765,37 @@ function galleryNav(btn, dir, ev){
   imgs[idx].classList.add("active");
   if(dots[idx]) dots[idx].classList.add("active");
   gallery.dataset.idx = idx;
+  const card = gallery.closest(".card"), p = PRODUCTS.find(x => x.id === card.dataset.id);
+  if(p) card.querySelector(".code bdi").textContent = modelCode(p, idx);
 }
+/* رقم الصورة الظاهرة حالياً بالبطاقة */
+function shownIdx(el){
+  const g = el.closest(".card").querySelector(".gallery");
+  return g ? Number(g.dataset.idx) || 0 : 0;
+}
+
+/* ─────────── تكبير الصورة ─────────── */
+let ZOOM = { id:"", idx:0 };
+function openZoom(id, idx){
+  ZOOM = { id, idx };
+  drawZoom();
+  document.getElementById("zoomModal").classList.add("open");
+}
+function drawZoom(){
+  const p = PRODUCTS.find(x => x.id === ZOOM.id); if(!p) return;
+  const many = p.images.length > 1;
+  document.getElementById("zoomBox").classList.remove("big");
+  document.getElementById("zoomImg").src = p.images[ZOOM.idx];
+  document.getElementById("zoomCode").textContent = label(p, ZOOM.idx) + (many ? ` (${ZOOM.idx+1} من ${p.images.length})` : "");
+  document.getElementById("zoomPrev").hidden = document.getElementById("zoomNext").hidden = !many;
+}
+function zoomNav(dir){
+  const p = PRODUCTS.find(x => x.id === ZOOM.id); if(!p) return;
+  ZOOM.idx = (ZOOM.idx + dir + p.images.length) % p.images.length;
+  drawZoom();
+}
+function toggleBig(){ document.getElementById("zoomBox").classList.toggle("big"); }
+function closeZoom(){ document.getElementById("zoomModal").classList.remove("open"); }
 
 /* ─────────── نافذة الفيديو ─────────── */
 function openVideo(url){
@@ -722,20 +812,21 @@ function closeVideo(ev){
   v.pause(); v.src = "";
   modal.classList.remove("open");
 }
-document.addEventListener("keydown", e=>{ if(e.key === "Escape") closeVideo(); });
+document.addEventListener("keydown", e=>{ if(e.key === "Escape"){ closeVideo(); closeZoom(); } });
 
 /* ─────────── السلة ─────────── */
 function loadCart(){ try{ return JSON.parse(localStorage.getItem("cart_v1")) || {}; }catch(e){ return {}; } }
 function saveCart(){ try{ localStorage.setItem("cart_v1", JSON.stringify(CART)); }catch(e){} }
 
-function addToCart(id){
-  CART[id] = (CART[id]||0) + 1;
+function addToCart(id, idx){
+  const key = cartKey(id, idx);
+  CART[key] = (CART[key]||0) + 1;
   saveCart(); updateCartUI();
   toast("انضاف للسلة ✓");
   const p = PRODUCTS.find(x=>x.id===id);
   if(typeof fbq === "function" && p){
     fbq('track', 'AddToCart', {
-      content_name: p.name,
+      content_name: label(p, idx),
       content_ids: [id],
       content_type: 'product',
       value: p.price || 0,
@@ -766,16 +857,17 @@ function updateCartUI(){
 
   let total = 0;
   box.innerHTML = ids.map(id => {
-    const p = PRODUCTS.find(x=>x.id===id);
-    if(!p) return "";
+    const it = cartItem(id);
+    if(!it) return "";
+    const p = it.p;
     const qty = CART[id];
     total += (p.price||0) * qty;
-    const img = p.images[0];
+    const img = it.img;
     return `<div class="ci">
       ${img ? `<img src="${esc(img)}" alt="">` : `<div class="ph2">ش</div>`}
       <div class="ci-info">
-        <span class="ci-name">${esc(p.name)}</span>
-        <span class="ci-price">${p.price>0 ? fmt(p.price) : "السعر عند الطلب"}</span>
+        <span class="ci-name">${esc(label(p, it.idx))}</span>
+        <span class="ci-price">${p.price>0 ? fmt(p.price) : "السعر داخل الصورة"}</span>
         <div class="qty">
           <button onclick="changeQty('${id}',1)">+</button>
           <span>${qty}</span>
@@ -785,7 +877,7 @@ function updateCartUI(){
       <button class="ci-remove" onclick="removeItem('${id}')">حذف</button>
     </div>`;
   }).join("");
-  document.getElementById("cartTotal").textContent = total>0 ? fmt(total) : "حسب الطلب";
+  document.getElementById("cartTotal").textContent = total>0 ? fmt(total) : "نأكده بالواتساب";
 }
 
 function toggleCart(open){
@@ -795,17 +887,19 @@ function toggleCart(open){
 
 /* ─────────── الطلب عبر واتساب ─────────── */
 function waLink(msg){
+  if(AD_CODE) msg += `\n\nكود الإعلان: ${AD_CODE}`;
   return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(msg)}`;
 }
-function orderSingle(id){
-  const p = PRODUCTS.find(x=>x.id===id); if(!p) return;
-  let msg = `السلام عليكم\nأريد أطلب من ${STORE_NAME}:\n\n• ${p.name}`;
+function orderSingle(id, idx){
+  const it = cartItem(cartKey(id, idx)); if(!it) return;
+  const p = it.p;
+  let msg = `السلام عليكم\nأريد أطلب من ${STORE_NAME}:\n\n• ${label(p, it.idx)}`;
   if(p.category) msg += `\n  الصنف: ${p.category}`;
-  if(p.images[0]) msg += `\n  صورة المنتج: ${p.images[0]}`;
-  msg += `\n\nممكن التفاصيل والسعر؟`;
+  if(it.img) msg += `\n  صورة المنتج: ${it.img}`;
+  msg += `\n\nأريد أأكد السعر والمقاسات المتوفرة`;
   if(typeof fbq === "function"){
     fbq('track', 'InitiateCheckout', {
-      content_name: p.name,
+      content_name: label(p, it.idx),
       content_ids: [id],
       content_type: 'product',
       value: p.price || 0,
@@ -816,20 +910,21 @@ function orderSingle(id){
   window.open(waLink(msg), "_blank");
 }
 function checkout(){
-  const ids = Object.keys(CART); if(!ids.length) return;
+  const ids = Object.keys(CART).filter(cartItem);
+  if(!ids.length){ toast("المنتجات بعدها تحمّل، جرب بعد ثواني"); return; }
   let msg = `السلام عليكم\nأريد أطلب من ${STORE_NAME}:\n`;
   let total = 0;
   ids.forEach((id,i) => {
-    const p = PRODUCTS.find(x=>x.id===id); if(!p) return;
+    const it = cartItem(id), p = it.p;
     const qty = CART[id];
-    msg += `\n${i+1}. ${p.name} × ${qty}`;
-    if(p.images[0]) msg += `\n   صورة: ${p.images[0]}`;
+    msg += `\n${i+1}. ${label(p, it.idx)} × ${qty}`;
+    if(it.img) msg += `\n   صورة: ${it.img}`;
     total += (p.price||0) * qty;
   });
   msg += `\n\nشكراً`;
   if(typeof fbq === "function"){
     fbq('track', 'InitiateCheckout', {
-      content_ids: ids,
+      content_ids: [...new Set(ids.map(k => k.split("#")[0]))],
       content_type: 'product',
       value: total,
       currency: 'IQD',
